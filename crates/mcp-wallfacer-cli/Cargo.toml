@@ -17,7 +17,7 @@ name = "wallfacer"
 path = "src/main.rs"
 
 [dependencies]
-wallfacer-core = { version = "0.8.1", path = "../wallfacer-core" }
+wallfacer-core = { version = "0.9.0", path = "../wallfacer-core" }
 anyhow = { workspace = true }
 clap = { workspace = true }
 comfy-table = { workspace = true }
@@ -128,3 +128,7 @@ path = "tests/e2e/torture_under_http_faults.rs"
 [[test]]
 name = "flakiness_aggregate"
 path = "tests/e2e/flakiness_aggregate.rs"
+
+[[test]]
+name = "secret_leak_detected"
+path = "tests/e2e/secret_leak_detected.rs"

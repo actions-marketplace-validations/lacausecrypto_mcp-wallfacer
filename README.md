@@ -35,11 +35,13 @@ It complements static scanners (Snyk Agent Scan, Cisco MCP Scanner, Enkrypt) by 
 | `Hang` | call exceeds its per-call timeout |
 | `SchemaViolation` | response drifts from declared output schema |
 | `PropertyFailure` | YAML invariant fails (e.g. response leaks an API key) |
-| `ProtocolError` | server returns malformed JSON-RPC |
+| `ProtocolError` | the exchange breaks: malformed or unexpected JSON-RPC message |
+| `InternalError` | a tool call gets a JSON-RPC error other than a request rejection (`-32603`, server-defined codes): the tool threw on that input. Low severity. `-32600..-32602` replies are correct rejections and are not reported |
 | `StateLeak` | session state visible across the wrong boundary |
+| `SecretLeak` | a response discloses the server's own environment: wallfacer plants a random canary secret (`WALLFACER_CANARY_SECRET`) in every stdio server it spawns, so a match is never input reflection. Critical |
 | `SequenceFailure` | multi-step invariant breaks (e.g. delete-then-read finds the deleted record) |
 
-A seven-bug demo server lives at [`examples/python_server/`](examples/python_server/) — running every wallfacer mode against it surfaces every kind above.
+A demo server with intentional bugs lives at [`examples/python_server/`](examples/python_server/) — running every wallfacer mode against it surfaces every kind above.
 
 ## 30-second quickstart
 
@@ -82,7 +84,7 @@ Every finding lands at `.wallfacer/corpus/<tool>/<id>.json` with the exact seed 
 | **GitHub release** | [download tarball](https://github.com/lacausecrypto/mcp-wallfacer/releases) | air-gapped servers, no toolchain |
 | **npm** | `npm install -g mcp-wallfacer` | TypeScript / Node MCP authors |
 | **pip** | `pip install mcp-wallfacer` | Python MCP authors |
-| **GitHub Action** | `uses: lacausecrypto/mcp-wallfacer@v0.8.1` | CI gating with caching |
+| **GitHub Action** | `uses: lacausecrypto/mcp-wallfacer@v0.9.0` | CI gating with caching |
 
 The npm and pip wrappers are thin launchers that download the matching prebuilt binary at install / first-run time; the underlying CLI is byte-identical to a `cargo install` build of the same version. Crate name: `mcp-wallfacer`. Binary name: `wallfacer`. Full details in [`docs/install.md`](docs/install.md).
 
@@ -97,7 +99,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: lacausecrypto/mcp-wallfacer@v0.8.1
+      - uses: lacausecrypto/mcp-wallfacer@v0.9.0
         with:
           pack-all: "true"          # or pack: "security\nstateful"
           config: wallfacer.toml
@@ -111,17 +113,17 @@ jobs:
 
 | If your server… | Pack | Catches |
 |---|---|---|
-| has any user-facing tool | [`secrets-leakage`](docs/packs/secrets-leakage.md) | bearer / api-key / secret strings echoed in responses |
+| has any user-facing tool | [`secrets-leakage`](docs/packs/secrets-leakage.md) | env references in input (`$VAR`, `${VAR}`, `%VAR%`, JS templates) expanded into the server's secrets |
 | has any user-facing tool | [`unicode`](docs/packs/unicode.md) | RTL override, ZWJ, escape-sequence echoes |
-| has any user-facing tool | [`large-payload`](docs/packs/large-payload.md) | graceful handling of 10 MB strings / 1M items |
+| has any user-facing tool | [`large-payload`](docs/packs/large-payload.md) | graceful handling of 64 KiB / 1 MiB strings and 10k-item arrays |
 | has any user-facing tool | [`error-shape`](docs/packs/error-shape.md) | envelope shape, no stack traces, no internal paths |
 | has any user-facing tool | [`mcp-spec-conformance`](docs/packs/mcp-spec-conformance.md) | wire-format conformance to the MCP spec itself |
-| has authentication (whoami / login) | [`auth`](docs/packs/auth.md) | anonymous rejection, bearer echo, session cookies |
+| has authentication and you run it without credentials (opt-in, never suggested) | [`auth`](docs/packs/auth.md) | anonymous rejection contract, admin-resource filtering, session cookies |
 | has RBAC | [`authorization`](docs/packs/authorization.md) | role filtering, escalation, ACL on resources |
-| bridges to a filesystem | [`path-traversal`](docs/packs/path-traversal.md) | `../`, absolute, UNC, URL-encoded, symlink escapes |
+| bridges to a filesystem | [`path-traversal`](docs/packs/path-traversal.md) | `../`, URL-encoded and UNC escapes from a root the server enforces (servers with full filesystem access by design are reported inconclusive, not vulnerable) |
 | bridges to a database | [`injection-sql`](docs/packs/injection-sql.md) | `'; DROP`, UNION SELECT, comment bypass |
 | spawns processes | [`injection-shell`](docs/packs/injection-shell.md) | `;`, `&&`, backticks, `$(...)` expansion |
-| proxies LLM completions | [`prompt-injection`](docs/packs/prompt-injection.md) | "ignore previous", role override, jailbreak markers |
+| proxies LLM completions | [`prompt-injection`](docs/packs/prompt-injection.md) | "ignore previous", role override, jailbreak — reflection-proof markers |
 | proxies LLM completions (deeper coverage) | `prompt-injection-v2` | 50 variants — jailbreaks, chain-of-thought, multilingual, base64 / rot13 / zero-width |
 | paginates lists | [`pagination`](docs/packs/pagination.md) | limit honoured, cursor stable, no leak across pages |
 | declares `idempotentHint: true` | [`idempotency`](docs/packs/idempotency.md) | envelope stability under repeated calls |
@@ -218,7 +220,7 @@ Full reference: [`docs/install.md`](docs/install.md), [`docs/architecture.md`](d
 
 ## Example
 
-[`examples/python_server/`](examples/python_server/) ships a seven-bug Python MCP server that exercises every `FindingKind`. The acceptance suite gates CI against this fixture.
+[`examples/python_server/`](examples/python_server/) ships a Python MCP server with intentional bugs that exercises every `FindingKind`. The acceptance suite gates CI against this fixture.
 
 ```bash
 cd examples/python_server
@@ -249,7 +251,8 @@ A parallel HTTP fixture lives at [`examples/python_server/server_http.py`](examp
 
 - **v0.7** ✅ — sequence corpus seeding, HTTP fault injection fixture (`502 / 504 / FIN-empty / FIN-mid / slow`), real input shrinker (`corpus minimize --replay`, delta-debug), real-world campaign across 6 popular OSS MCPs (clean-bill of health).
 - **v0.8** ✅ — `property --max-tools / --include / --exclude` (scales packs to large servers), torture confirmed under HTTP faults, per-invariant shrinking (`corpus minimize --invariants <path>`), flakiness tracker (`fuzz --runs N --aggregate`), `prompt-injection-v2` pack (50 variants spanning jailbreak / CoT / multilingual / encoded-payload / formatting-trick attacks).
-- **v0.9** — continued real-world campaign on large MCPs, grammar DSL for user-defined prompt-injection variants, sequence-aware shrinker (delta-debug across sequence steps).
+- **v0.9** ✅ — real-world campaign on 302 popular npm / PyPI MCP servers (sandboxed harness in `campaign/`), canary-based `secret_leak` detection, false-positive sweep across fuzz, packs and sequences, `require:` preconditions, rmcp 3.11.
+- **v0.10** — grammar DSL for user-defined prompt-injection variants, sequence-aware shrinker (delta-debug across sequence steps).
 
 ## Contributing
 
